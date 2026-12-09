@@ -27,12 +27,13 @@ dialog{width:100%;max-width:480px;max-height:88dvh;margin:auto auto 0;border:0;p
 .approved-person{display:grid;grid-template-columns:48px minmax(0,1fr);column-gap:10px;row-gap:6px;align-items:start;position:relative;min-height:70px}
 .approved-person>.avatar{grid-column:1;grid-row:1}
 .approved-person>.who{grid-column:2;grid-row:1}
-.approved-person>.agreed{position:absolute;top:43px;left:0;right:auto;min-width:48px;padding:2px 4px;line-height:1.2;font-size:12px;z-index:1}
+.approved-person>.agreed{position:absolute;top:43px;bottom:auto;left:-4px;right:auto;width:56px;min-width:0;box-sizing:border-box;padding:2px 0;line-height:16px;font-size:12px;z-index:1}
 .approved-person>.opinion{grid-column:2;grid-row:2;align-self:center;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .top-actions{display:flex;justify-self:end;align-items:center;gap:5px}
-.top-actions .mini-control{display:none;position:relative}
-.top-actions .mini-control::before{content:"";width:22px;height:22px;border:2px solid currentColor;border-radius:50%}
-.top-actions .mini-control::after{content:"";position:absolute;width:10px;height:10px;border:2px solid currentColor;border-radius:50%}
+.top-actions .mini-control{display:none;position:relative;place-items:center}
+.top-actions .mini-control::before,.top-actions .mini-control::after{grid-area:1/1;box-sizing:border-box;border:2px solid currentColor;border-radius:50%}
+.top-actions .mini-control::before{content:"";width:22px;height:22px}
+.top-actions .mini-control::after{content:"";width:10px;height:10px}
 .app.detail-mode .top{height:64px;background:#fff;color:#111}
 .app.detail-mode .top [data-act="close"]{display:none}
 .app.detail-mode .top-actions .mini-control{display:grid}
