@@ -1,0 +1,16 @@
+<!DOCTYPE html>
+<html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="referrer" content="no-referrer"><title>请假演示 · 账号管理</title>
+<style>
+:root{font:16px/1.5 system-ui,sans-serif;color:#18273a;background:#f4f6fa}*{box-sizing:border-box}body{max-width:620px;padding:24px 16px;margin:auto}section{background:white;padding:22px;border-radius:14px;margin:12px 0}label{display:block;margin:12px 0}input:not([type=checkbox]){display:block;border:1px solid #798697;padding:.6rem;border-radius:6px;width:100%;font:inherit}button{background:#265fca;color:white;border:0;border-radius:6px;padding:.65rem .95rem;font:inherit;margin:.2rem .25rem .2rem 0}button:disabled{opacity:.55}h1,h2,p{margin:.3rem 0 .7rem}small{color:#425368}#status{min-height:1.5rem}#logout{background:#44566c}[hidden]{display:none!important}
+</style>
+<main><h1>请假演示 · 账号管理</h1><p>开户、绑定资料，或启用／停用已有账号。</p>
+<section id="signInPanel"><h2>管理员登录</h2><form id="signIn"><label>邮箱<input type="email" id="adminEmail" autocomplete="username" required maxlength="254"></label><label>密码<input id="adminPassword" type="password" autocomplete="current-password" required></label><button id="signInButton" disabled>登录</button></form></section>
+<section id="adminPanel" hidden><button id="logout" type="button">退出管理</button>
+<form id="accountLookup"><label>用户邮箱<input id="targetEmail" type="email" maxlength="254" required autocomplete="off"></label><button id="find">查找账号</button></form>
+<form id="profileForm" hidden><h2 id="profileTitle">账号资料</h2>
+<label>学生姓名<input id="studentName" maxlength="32" required></label><label>学院<input id="college" maxlength="60" required></label><label>辅导员姓名<input id="counselor" maxlength="32" required></label>
+<label id="newPassWrap" hidden>初始密码（至少 12 位）<input id="newPassword" type="password" minlength="12" maxlength="72" autocomplete="new-password"></label>
+<label><input type="checkbox" id="enabled" checked> 允许新建请假</label>
+<button id="save">保存</button><p><small>停用后仍可登录查看已有记录，不删除账号和历史。修改资料只影响后续记录。</small></p></form></section>
+<p id="status" role="status" aria-live="polite"></p><p><small>演示记录 · 本地模拟，不代表真实审批</small></p></main>
+<script src="./admin.js" defer></script></html>
