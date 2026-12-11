@@ -4,7 +4,7 @@ let config, session=null, uid=null, binding=null, onlineStatus=false, busyCheck=
 const SESSION_KEY="leave-demo-auth-v1", SIGNOUT="leave-demo-signed-out", DISABLED="账号已停用，可查看已有记录。";
 const DEVICE_KEY="leave-demo-remembered-v1",MAX_DEVICE_AGE=7*24*60*60*1000;
 let deviceId=null,expiryTimer=null,deviceStorageOK=false,deviceLockDb,rememberLockMode="",inPasswordLogin=false;
-function tabSession(value){try{if(value===null)sessionStorage.removeItem(SESSION_KEY);else sessionStorage.setItem(SESSION_KEY,JSON.stringify(value))}catch{}}
+function tabSession(value){try{if(value===null)sessionStorage.removeItem(SESSION_KEY);else sessionStorage.setItem(SESSION_KEY,JSON.stringify(value));return true}catch{return false}}
 function lockDatabase(){
   if(!deviceLockDb)deviceLockDb=new Promise((resolve,reject)=>{
     const req=indexedDB.open("leave-demo-device-mutex-v1",1);
@@ -60,10 +60,16 @@ function paintState(){
   const writable=accountWritable();
   $("formscroll").inert=!writable||submitLock;
   if(!writable && pick && $("dialog").open){pick=null;$("dialog").close()}
-  $("accountStatus").textContent=!binding?"未绑定账号资料，仅可查看自己的历史记录。":!binding.enabled?DISABLED:!onlineStatus?"暂时无法验证账号，可查看已有记录。":"已登录";
+  $("accountStatus").textContent=!onlineStatus?"暂时无法验证账号，可查看已有记录。":!binding?"未绑定账号资料，仅可查看自己的历史记录。":!binding.enabled?DISABLED:"已登录";
   const notice=$("listAccountNote");notice.hidden=!!(binding?.enabled&&onlineStatus);notice.textContent=notice.hidden?"":$("accountStatus").textContent;
   for(const [id,value] of [["profile-student",binding?.student_name],["profile-college",binding?.college],["profile-counselor",binding?.counselor_name]])$(id).textContent=value||"未绑定";
-  document.querySelectorAll('[data-act="new"],[data-act="newFromMenu"],[data-act="submit"]').forEach(b=>b.disabled=!writable||submitLock||pendingUploads>0);
+  document.querySelectorAll('[data-act="new"],[data-act="newFromMenu"]').forEach(b=>b.disabled=!writable||submitLock||pendingUploads>0);
+  const submitButton=document.querySelector('[data-act="submit"]');
+  if(submitButton){
+    const canRetry=!!(uid && binding?.enabled && !exiting && !onlineStatus);
+    submitButton.disabled=(!writable&&!canRetry)||submitLock||pendingUploads>0;
+    submitButton.textContent=canRetry?"重新验证并提交":"提交";
+  }
   $("studentName").readOnly=$("college").readOnly=$("approverName").readOnly=!binding?.is_owner;
   const bound=binding&&!binding.is_owner?binding:null;
   const hidden={name:!!bound?.student_name?.trim(),college:!!bound?.college?.trim(),counselor:!!bound?.counselor_name?.trim(),"counselor-avatar":["male","female"].includes(bound?.counselor_avatar)};
@@ -146,6 +152,7 @@ async function syncRecords(){
     const next=String(rows[rows.length-1].id);if(next===last)throw Error("记录分页无变化");last=next;
   }
 }
+function clearSignoutURL(){const here=new URL(location.href);if(here.searchParams.has("leave_signed_out")){here.searchParams.delete("leave_signed_out");history.replaceState(history.state,"",here.href)}}
 async function activate(beforeReveal){
   const user=await api("/auth/v1/user");if(!/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(user?.id))throw Error("账号无效");
   $("profile-email").textContent=typeof user.email==="string"?user.email:"未提供";uid=user.id;db=await openDB(uid);profile=identityFor((await get("profile"))?.value);
@@ -162,49 +169,66 @@ function leaveRequestUUID(){
   const h=Array.from(b,n=>("0"+n.toString(16)).slice(-2)).join("");
   return h.slice(0,8)+"-"+h.slice(8,12)+"-"+h.slice(12,16)+"-"+h.slice(16,20)+"-"+h.slice(20);
 }
+function askPendingRetry(){
+  return new Promise(resolve=>{
+    const d=document.createElement("dialog");d.setAttribute("aria-label","核对上次提交");
+    d.innerHTML='<header class="dhead"><strong>核对上次提交</strong></header><div class="dbody"><p>上次提交的结果还没确认。重试会使用上次的资料和图片，不会另建一条；本次修改保留在草稿中。</p><div class="dactions"><button type="button">暂不重试</button><button type="button">重试上次提交</button></div></div>';
+    const [cancel,retry]=d.querySelectorAll("button");let done=false;
+    function finish(value){if(done)return;done=true;observer.disconnect();if(d.open&&typeof d.close==="function")d.close();d.remove();resolve(value)}
+    const form=$("formview"),observer=new MutationObserver(()=>{if(!form.classList.contains("on")||$("app").hidden)finish(false)});
+    observer.observe(form,{attributes:true,attributeFilter:["class"]});observer.observe($("app"),{attributes:true,attributeFilter:["hidden"]});
+    cancel.onclick=()=>finish(false);retry.onclick=()=>finish(true);d.oncancel=e=>{e.preventDefault();finish(false)};d.onclose=()=>finish(false);
+    $("app").appendChild(d);
+    try{d.showModal()}catch{d.setAttribute("open","");d.style.cssText="position:fixed;bottom:0;top:auto;z-index:99999";}cancel.focus();
+  });
+}
 async function accountSubmit(){
   if(submitLock||pendingUploads||!uid)return;
   submitLock=true;paintState();
-  let attempted=false, confirmed=false, pending=null, retried=false;
+  let attempted=false, confirmed=false, pending=null, retried=false, stage="S01";
   try{
-    if(!await accountCanWrite())return;
-    take();applyBinding();
-    pending=await get("pending");retried=!!pending?.requestId;
-    if(retried&&!confirm("上次提交的结果尚未确认。是否使用上次提交的原始资料和图片重试？本次表单更改将保留在草稿中。"))return;
+    if(!await checkState()){toast($("accountStatus").textContent+(binding?.enabled&&!onlineStatus?"，请点「重新验证并提交」重试。〔S01〕":""));return}
+    stage="S02";take();applyBinding();
+    stage="S03";pending=await get("pending");retried=!!pending?.requestId;
+    if(retried){if(!await askPendingRetry()){if($("formview").classList.contains("on"))toast("未重试，上次提交和当前草稿均已保留。");return}if(!await checkState()){toast($("accountStatus").textContent+"〔S01〕");return}}
     if(!pending?.requestId){
-      const error=validation();if(error){toast(error);return}
-      await flushDraft();
-      pending={key:"pending",requestId:leaveRequestUUID(),snapshot:{...draft,...identityFor(draft)},files:files.slice()};
-      await write([pending]);
+      stage="S04";const error=validation();if(error){toast(error);return}
+      stage="S05";await flushDraft();
+      stage="S06";pending={key:"pending",requestId:leaveRequestUUID(),snapshot:{...draft,...identityFor(draft)},files:files.slice()};
+      stage="S07";await write([pending]);
     }
-    attempted=true;
+    stage="S08";attempted=true;
     const result=await api("/rest/v1/rpc/create_leave_record",{method:"POST",body:{p_request_id:pending.requestId,p_snapshot:pending.snapshot}});
     const row=Array.isArray(result)?(result.length===1?result[0]:null):result;
-    confirmed=true;
-    const r=asRecord(row,pending.files),identity=identityFor(r);
+    stage="S09";
+    if(!row||row.request_id!==pending.requestId)throw Error("Unverified response");
+    const r=asRecord(row,pending.files);
+    confirmed=true;stage="S10";const identity=identityFor(r);
     clearTimeout(draftTimer);draftTimer=null;await draftWrites.catch(()=>{});
     await write([r,{key:"pending"},{key:"profile",value:identity},{key:"draft",draft:retried?{...draft}:fresh(identity),files:retried?files.slice():[]}]);
     profile=identity;if(!retried){draft=fresh();files=[];}active=r;loadForm();display("detailview");toast("请假"+r.id+"已保存");
   }catch(e){
-    if(e.code==="42501"||e.status===403){
+    if(e?.code==="42501"||e?.status===403){
       // Look up a previously accepted retry even if the account has since been disabled.
       try{if(pending?.requestId){const rows=await api("/rest/v1/leave_records?select=id,user_id,request_id,created_at,snapshot&user_id=eq."+uid+"&request_id=eq."+pending.requestId);if(rows.length)await write([asRecord(rows[0],pending.files),{key:"pending"}]);else await write([{key:"pending"}]);}}catch{ /* unknown outcome: retain original envelope for explicit retry */ }
       await checkState();toast(binding?.enabled===false?DISABLED:"账号无权创建记录，草稿已保留。")}
-    else if(!confirmed && e.status===400){await write([{key:"pending"}]);toast("服务器未接受此次资料，请检查并修改草稿。")}
-    else if(!attempted&&e.code==="NO_SECURE_RANDOM")toast("当前浏览器无法安全生成提交编号，请更新微信后重试。");
-    else if(!attempted&&/^(QuotaExceededError|UnknownError|AbortError|InvalidStateError|DataCloneError|NotReadableError)$/.test(e.name))toast("本机未能暂存表单或附件，尚未发送；请保留本页，检查存储空间后重试。");
-    else toast(confirmed?"服务器已保存，本机保存失败；请保留本页并重试。":attempted?"暂未确认提交结果，原提交和图片已保留，再次提交将核对同一笔。":"未提交，草稿仍保留在本机。");
+    else if(!confirmed && e?.status===400){await write([{key:"pending"}]);toast("服务器未接受此次资料，请检查并修改草稿。")}
+    else if(!attempted&&e?.code==="NO_SECURE_RANDOM")toast("当前浏览器无法安全生成提交编号，请更新微信后重试。");
+    else if(!attempted&&/^(QuotaExceededError|UnknownError|AbortError|InvalidStateError|DataCloneError|NotReadableError)$/.test(e?.name))toast("本机未能暂存表单或附件，尚未发送；请保留本页后重试。〔"+stage+"〕");
+    else toast((confirmed?"服务器已保存，本机保存失败；请保留本页并重试。":attempted?"暂未确认提交结果，原提交和图片已保留，再次提交将核对同一笔。":"尚未发送，请保留本页后重试。")+"〔"+stage+"〕");
   }finally{submitLock=false;paintState()}
 }
 async function endSession(notify=true){
   if(exiting)return;exiting=true;
   // Hide previous user's DOM before awaiting disk/network; a fresh document clears all in-flight callbacks.
   $("app").hidden=true;$("dialog").close();$("loginPanel").hidden=false;$("loginButton").disabled=true;loginStatus("正在退出…");
-  const token=session?.access_token;tabSession(null);clearTimeout(expiryTimer);if(deviceId){const old=deviceId;await forgetDevice(old);deviceId=null}
+  const token=session?.access_token,marked=tabSession({signedOut:true});clearTimeout(expiryTimer);if(deviceId){const old=deviceId;await forgetDevice(old);deviceId=null}
   if(notify && uid){try{localStorage.setItem(SIGNOUT,JSON.stringify([uid,Date.now()]))}catch{}}
   try{if(db&&draft&&$("formview").classList.contains("on"))await flushDraft();else await draftWrites.catch(()=>{})}catch{}
   if(token&&config&&notify){try{await request("/auth/v1/logout?scope=local",{method:"POST",token,allowed:"empty"})}catch{}}
-  location.reload();
+  // If this tab cannot write sessionStorage, carry the one-time skip through a
+  // same-origin reload. Do not fall through to another account's remembered login.
+  if(!marked){const target=new URL(location.href);target.searchParams.set("leave_signed_out","1");location.replace(target.href)}else location.reload();
 }
 $("logoutButton").onclick=()=>endSession();
 window.addEventListener("storage",e=>{if(e.key===DEVICE_KEY&&deviceId&&!linked()){void endSession(false);return}if(e.key===SIGNOUT&&e.newValue){try{if(uid===JSON.parse(e.newValue)[0])endSession(false)}catch{}}});
@@ -236,21 +260,29 @@ $("loginForm").addEventListener("submit",async e=>{
           });
         }catch{if($("rememberDevice").checked||priorDevice)throw Error("无法保存设备选择");tabSession(session)}
       }else tabSession(session);
-      inPasswordLogin=false;
+      clearSignoutURL();inPasswordLogin=false;
     });
   }catch(e){if(deviceId){const old=deviceId;await forgetDevice(old)}deviceId=null;clearTimeout(expiryTimer);tabSession(null);session=null;uid=null;binding=null;loginStatus(e.status===400||e.status===401?"邮箱或密码不正确，或账号尚未完成验证。":e.message==="无法保存设备选择"?"未能记住此设备，请重试或取消勾选后登录。":"登录未完成，请检查网络与账号配置。")}
   finally{inPasswordLogin=false;$("loginPassword").value="";$("loginButton").disabled=false}
 });
-(async()=>{
+async function startLogin(){
+  const button=$("loginButton");button.disabled=true;button.onclick=null;button.type="submit";button.textContent="登录";loginStatus("正在检查登录服务…");
+  const ctl=new AbortController(),timeout=setTimeout(()=>ctl.abort(),10000);
   try{
-    const res=await fetch("./leave-config.json",{cache:"no-store"}),c=await res.json(),u=new URL(c.url);
+    const res=await fetch("./leave-config.json",{cache:"no-store",signal:ctl.signal});
+    if(!res.ok)throw Error("config unavailable");const c=await res.json(),u=new URL(c.url);
     if(!/^https:\/\/[a-z0-9-]+\.supabase\.co\/?$/.test(c.url)||!/^sb_publishable_[A-Za-z0-9_-]+$/.test(c.publishableKey))throw Error();
     config={url:u.origin,publishableKey:c.publishableKey};
-  }catch{loginStatus("登录服务尚未配置或暂不可用。未打开本机历史，也未创建记录。");return}
+  }catch{
+    config=null;button.type="button";button.textContent="重新连接";button.onclick=startLogin;button.disabled=false;
+    loginStatus("暂时无法连接登录服务，请检查网络后重试。");return;
+  }finally{clearTimeout(timeout)}
   deviceStorageOK=await probeDevice();
   if(!deviceStorageOK){$("rememberDevice").disabled=true;$("rememberDevice").checked=false;$("rememberHint").textContent="此页面暂时无法保存登录状态，仍可正常登录。"}
   let saved;try{saved=JSON.parse(sessionStorage.getItem(SESSION_KEY)||"null")}catch{}
-  if(!saved?.access_token&&deviceStorageOK){
+  const here=new URL(location.href),signedOutURL=here.searchParams.get("leave_signed_out")==="1";
+  if(signedOutURL&&tabSession({signedOut:true})){here.searchParams.delete("leave_signed_out");history.replaceState(history.state,"",here.href)}
+  if(!signedOutURL&&!saved?.signedOut&&!saved?.access_token&&deviceStorageOK){
     const d=deviceEntry();if(d?.id&&d.session?.access_token&&d.session?.refresh_token&&d.until>Date.now()&&(!saved?.deviceId||saved.deviceId===d.id)){
       deviceId=d.id;saved=d.session;tabSession({deviceId});watchExpiry(d.until);
     }else{if(d?.id&&d.until<=Date.now())await forgetDevice(d.id);saved=null;}
@@ -260,4 +292,5 @@ $("loginForm").addEventListener("submit",async e=>{
     if(exiting)return;deviceId=null;clearTimeout(expiryTimer);session=null;uid=null;binding=null;tabSession(null);
   }}
   $("loginButton").disabled=false;loginStatus("请使用管理员创建的账号登录。");
-})();
+}
+void startLogin();
