@@ -55,6 +55,7 @@ function watchExpiry(until){clearTimeout(expiryTimer);expiryTimer=setTimeout(()=
 function dropDevice(id){try{if(id&&deviceEntry()?.id===id)localStorage.removeItem(DEVICE_KEY)}catch{}}
 async function forgetDevice(id){if(!id)return;try{await withDeviceLock(()=>dropDevice(id))}catch{dropDevice(id)}}
 const loginStatus=message=>{$("loginStatus").textContent=message};
+const LOCAL_STORE_NOTE="当前页面无法打开账号的本地存储。已有草稿不会被清除，请关闭其他工作台页面后重试。";
 function accountWritable(){return !!(uid && binding?.enabled && onlineStatus && !exiting)}
 function paintState(){
   const writable=accountWritable();
@@ -182,6 +183,20 @@ function askPendingRetry(){
     try{d.showModal()}catch{d.setAttribute("open","");d.style.cssText="position:fixed;bottom:0;top:auto;z-index:99999";}cancel.focus();
   });
 }
+// The record database is shared by tabs. Reserve an id before sending; never clear a newer envelope.
+function pendingTransaction(envelope,mode,rows=[]){
+  return new Promise((resolve,reject)=>{
+    const tx=db.transaction("d","readwrite"),store=tx.objectStore("d"),q=store.get("pending");let matched=false;
+    q.onsuccess=()=>{
+      const existing=q.result?.requestId;
+      if(mode==="reserve"){if(!existing){store.put(envelope);matched=true}return}
+      matched=existing===envelope.requestId;
+      if(matched){for(const row of rows)store.put(row);store.put({key:"pending"})}
+      else {for(const row of rows)if(row.key.startsWith("record-")&&row.requestId===envelope.requestId)store.put(row)}
+    };
+    tx.oncomplete=()=>resolve(matched);tx.onabort=tx.onerror=()=>reject(tx.error||Error("草稿存储操作未完成"));
+  });
+}
 async function accountSubmit(){
   if(submitLock||pendingUploads||!uid)return;
   submitLock=true;paintState();
@@ -195,7 +210,7 @@ async function accountSubmit(){
       stage="S04";const error=validation();if(error){toast(error);return}
       stage="S05";await flushDraft();
       stage="S06";pending={key:"pending",requestId:leaveRequestUUID(),snapshot:{...draft,...identityFor(draft)},files:files.slice()};
-      stage="S07";await write([pending]);
+      stage="S07";if(!await pendingTransaction(pending,"reserve")){toast("另一个页面正在提交。请稍后在原页面查看结果，当前页面仍保留草稿。〔S07〕");return}
     }
     stage="S08";attempted=true;
     const result=await api("/rest/v1/rpc/create_leave_record",{method:"POST",body:{p_request_id:pending.requestId,p_snapshot:pending.snapshot}});
@@ -205,14 +220,14 @@ async function accountSubmit(){
     const r=asRecord(row,pending.files);
     confirmed=true;stage="S10";const identity=identityFor(r);
     clearTimeout(draftTimer);draftTimer=null;await draftWrites.catch(()=>{});
-    await write([r,{key:"pending"},{key:"profile",value:identity},{key:"draft",draft:retried?{...draft}:fresh(identity),files:retried?files.slice():[]}]);
+    await pendingTransaction(pending,"finish",[r,{key:"profile",value:identity},{key:"draft",draft:retried?{...draft}:fresh(identity),files:retried?files.slice():[]}]);
     profile=identity;if(!retried){draft=fresh();files=[];}active=r;loadForm();display("detailview");toast("请假"+r.id+"已保存");
   }catch(e){
     if(e?.code==="42501"||e?.status===403){
       // Look up a previously accepted retry even if the account has since been disabled.
-      try{if(pending?.requestId){const rows=await api("/rest/v1/leave_records?select=id,user_id,request_id,created_at,snapshot&user_id=eq."+uid+"&request_id=eq."+pending.requestId);if(rows.length)await write([asRecord(rows[0],pending.files),{key:"pending"}]);else await write([{key:"pending"}]);}}catch{ /* unknown outcome: retain original envelope for explicit retry */ }
+      try{if(pending?.requestId){const rows=await api("/rest/v1/leave_records?select=id,user_id,request_id,created_at,snapshot&user_id=eq."+uid+"&request_id=eq."+pending.requestId);if(rows.length===1&&rows[0].request_id===pending.requestId){await pendingTransaction(pending,"finish",[asRecord(rows[0],pending.files)])}else if(rows.length===0)await pendingTransaction(pending,"finish");}}catch{ /* unknown outcome: retain original envelope for explicit retry */ }
       await checkState();toast(binding?.enabled===false?DISABLED:"账号无权创建记录，草稿已保留。")}
-    else if(!confirmed && e?.status===400){await write([{key:"pending"}]);toast("服务器未接受此次资料，请检查并修改草稿。")}
+    else if(!confirmed && e?.status===400){try{if(pending?.requestId)await pendingTransaction(pending,"finish")}catch{toast("服务器未接受此次资料；本机状态尚未更新，请保留本页重试。〔S10〕");return}toast("服务器未接受此次资料，请检查并修改草稿。")}
     else if(!attempted&&e?.code==="NO_SECURE_RANDOM")toast("当前浏览器无法安全生成提交编号，请更新微信后重试。");
     else if(!attempted&&/^(QuotaExceededError|UnknownError|AbortError|InvalidStateError|DataCloneError|NotReadableError)$/.test(e?.name))toast("本机未能暂存表单或附件，尚未发送；请保留本页后重试。〔"+stage+"〕");
     else toast((confirmed?"服务器已保存，本机保存失败；请保留本页并重试。":attempted?"暂未确认提交结果，原提交和图片已保留，再次提交将核对同一笔。":"尚未发送，请保留本页后重试。")+"〔"+stage+"〕");
@@ -262,7 +277,7 @@ $("loginForm").addEventListener("submit",async e=>{
       }else tabSession(session);
       clearSignoutURL();inPasswordLogin=false;
     });
-  }catch(e){if(deviceId){const old=deviceId;await forgetDevice(old)}deviceId=null;clearTimeout(expiryTimer);tabSession(null);session=null;uid=null;binding=null;loginStatus(e.status===400||e.status===401?"邮箱或密码不正确，或账号尚未完成验证。":e.message==="无法保存设备选择"?"未能记住此设备，请重试或取消勾选后登录。":"登录未完成，请检查网络与账号配置。")}
+  }catch(e){if(deviceId){const old=deviceId;await forgetDevice(old)}deviceId=null;clearTimeout(expiryTimer);tabSession(null);session=null;uid=null;binding=null;loginStatus(e.code==="LOCAL_STORE"?LOCAL_STORE_NOTE:e.status===400||e.status===401?"邮箱或密码不正确，或账号尚未完成验证。":e.message==="无法保存设备选择"?"未能记住此设备，请重试或取消勾选后登录。":"登录未完成，请检查网络与账号配置。")}
   finally{inPasswordLogin=false;$("loginPassword").value="";$("loginButton").disabled=false}
 });
 async function startLogin(){
@@ -287,10 +302,12 @@ async function startLogin(){
       deviceId=d.id;saved=d.session;tabSession({deviceId});watchExpiry(d.until);
     }else{if(d?.id&&d.until<=Date.now())await forgetDevice(d.id);saved=null;}
   }
+  let resumeHint="";
   if(saved?.access_token){try{session=saved;await activate();return}catch(e){
+    if(e.code==="LOCAL_STORE")resumeHint=LOCAL_STORE_NOTE;
     if(deviceId&&[400,401,403].includes(e.status)){const old=deviceId;await forgetDevice(old)}
     if(exiting)return;deviceId=null;clearTimeout(expiryTimer);session=null;uid=null;binding=null;tabSession(null);
   }}
-  $("loginButton").disabled=false;loginStatus("请使用管理员创建的账号登录。");
+  $("loginButton").disabled=false;loginStatus(resumeHint||"请使用管理员创建的账号登录。");
 }
 void startLogin();
