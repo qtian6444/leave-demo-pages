@@ -158,6 +158,6 @@ async function shrink(file){if(file.type==="image/svg+xml"){const raw=await file
 $("files").addEventListener("change",async e=>{const selected=[...e.target.files],slots=Math.max(0,10-files.length-pendingFiles),batch=selected.slice(0,slots);e.target.value="";if(selected.length>slots)toast("证明材料最多上传10张");if(!batch.length)return;pendingUploads++;pendingFiles+=batch.length;const submitButton=document.querySelector('[data-act="submit"]');if(submitButton)submitButton.disabled=true;drawFiles();try{for(const f of batch){if(!f.type.startsWith("image/")){toast("只能添加图片");continue}if(f.size>12*1024*1024){toast("图片不能超过12 MB");continue}try{files.push({name:f.name,data:await shrink(f)});drawFiles()}catch{toast("图片读取失败")}}}finally{pendingUploads--;pendingFiles-=batch.length;drawFiles();if(submitButton)submitButton.disabled=pendingUploads>0;saveDraft()}});
 // Authenticated initialization is owned by account.js. No anonymous DB is opened.
 if("serviceWorker"in navigator&&/^https?:$/.test(location.protocol))navigator.serviceWorker.register("./sw.js").catch(()=>{});
-</script><script src="./account.js"></script><script src="./gate-entry.js"></script></body></html>
+</script><script src="./account.js"></script><script src="./gate-entry.js?v=4"></script></body></html>
 
 
