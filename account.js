@@ -3,11 +3,55 @@
 let config, session=null, uid=null, binding=null, onlineStatus=false, busyCheck=null, refreshTask=null, exiting=false;
 const SESSION_KEY="leave-demo-auth-v1", SIGNOUT="leave-demo-signed-out", DISABLED="账号已停用，可查看已有记录。";
 const DEVICE_KEY="leave-demo-remembered-v1",MAX_DEVICE_AGE=7*24*60*60*1000;
-let deviceId=null,expiryTimer=null;
+let deviceId=null,expiryTimer=null,deviceStorageOK=false,deviceLockDb,rememberLockMode="",inPasswordLogin=false;
+function tabSession(value){try{if(value===null)sessionStorage.removeItem(SESSION_KEY);else sessionStorage.setItem(SESSION_KEY,JSON.stringify(value))}catch{}}
+function lockDatabase(){
+  if(!deviceLockDb)deviceLockDb=new Promise((resolve,reject)=>{
+    const req=indexedDB.open("leave-demo-device-mutex-v1",1);
+    let stopped=false;const finishError=()=>{stopped=true;clearTimeout(timer);reject(Error("设备存储暂不可用"))};
+    const timer=setTimeout(finishError,2500);
+    req.onupgradeneeded=()=>req.result.createObjectStore("mutex");
+    req.onerror=req.onblocked=finishError;
+    req.onsuccess=()=>{const db=req.result;clearTimeout(timer);if(stopped){db.close();return}db.onversionchange=()=>{db.close();deviceLockDb=null};resolve(db)};
+  });
+  return deviceLockDb;
+}
+// IndexedDB readwrite transactions atomically arbitrate a short cross-tab lease in
+// browsers without Web Locks. No account information is written to this database.
+async function changeLease(owner,release=false){
+  const db=await lockDatabase();
+  return new Promise((resolve,reject)=>{
+    const tx=db.transaction("mutex","readwrite"),st=tx.objectStore("mutex"),q=st.get(DEVICE_KEY);
+    let until=0;
+    q.onsuccess=()=>{const now=Date.now(),lease=q.result;
+      if(release){if(lease?.owner===owner)st.delete(DEVICE_KEY)}
+      else if(!lease||lease.until<=now){until=now+30000;st.put({owner,until},DEVICE_KEY)}
+    };
+    tx.oncomplete=()=>resolve(until);tx.onerror=tx.onabort=()=>reject(tx.error||Error("设备存储不可用"));
+  });
+}
+async function withDeviceLock(fn){
+  if(rememberLockMode==="web")return navigator.locks.request(DEVICE_KEY,()=>fn(()=>true));
+  const owner=leaveRequestUUID(),deadline=Date.now()+32000;
+  while(Date.now()<deadline){
+    const until=await changeLease(owner);
+    if(until){try{return await fn(()=>Date.now()<until)}finally{await changeLease(owner,true).catch(()=>{})}}
+    await new Promise(r=>setTimeout(r,100+Math.random()*90));
+  }
+  throw Error("设备正被其他页面使用");
+}
+async function probeDevice(){
+  const k=DEVICE_KEY+"-probe-"+Math.random().toString(36).slice(2);
+  try{localStorage.setItem(k,k);if(localStorage.getItem(k)!==k)return false} catch{return false}
+  finally{try{localStorage.removeItem(k)}catch{}}
+  if(typeof navigator.locks?.request==="function"){
+    try{await navigator.locks.request(DEVICE_KEY,{ifAvailable:true},()=>{});rememberLockMode="web";return true}catch{}
+  }
+  try{await lockDatabase();rememberLockMode="idb";return true}catch{return false}
+}
 function deviceEntry(){try{return JSON.parse(localStorage.getItem(DEVICE_KEY)||"null")}catch{return null}}
 function linked(){const d=deviceEntry();return d?.id===deviceId&&d.until>Date.now()?d:null}
 function watchExpiry(until){clearTimeout(expiryTimer);expiryTimer=setTimeout(()=>{if(deviceId&&!linked())endSession(false)},Math.max(1,until-Date.now()))}
-function withDeviceLock(fn){return navigator.locks.request(DEVICE_KEY,fn)}
 function dropDevice(id){try{if(id&&deviceEntry()?.id===id)localStorage.removeItem(DEVICE_KEY)}catch{}}
 async function forgetDevice(id){if(!id)return;try{await withDeviceLock(()=>dropDevice(id))}catch{dropDevice(id)}}
 const loginStatus=message=>{$("loginStatus").textContent=message};
@@ -31,14 +75,18 @@ function applyBinding(){
     if(binding.student_avatar)fields.studentAvatar=binding.student_avatar;if(binding.counselor_avatar)fields.approverAvatar=binding.counselor_avatar;Object.assign(profile,fields);if(draft)Object.assign(draft,fields);
   }
 }
-function remember(s){
+function normalizedSession(s){
   if(!s?.access_token||!s.refresh_token)throw Error("无有效会话");
-  session={access_token:s.access_token,refresh_token:s.refresh_token,expires_at:Number(s.expires_at)||Math.floor(Date.now()/1000)+Number(s.expires_in||0)};
+  return {access_token:s.access_token,refresh_token:s.refresh_token,expires_at:Number(s.expires_at)||Math.floor(Date.now()/1000)+Number(s.expires_in||0)};
+}
+function remember(s){
+  session=normalizedSession(s);
+  if(inPasswordLogin)return;
   if(deviceId){
     const d=linked();if(!d||exiting)throw Error("已退出");
     d.session=session;localStorage.setItem(DEVICE_KEY,JSON.stringify(d));
-    sessionStorage.setItem(SESSION_KEY,JSON.stringify({deviceId}));
-  }else sessionStorage.setItem(SESSION_KEY,JSON.stringify(session));
+    tabSession({deviceId});
+  }else tabSession(session);
 }
 class RequestFailure extends Error{constructor(status,code){super("服务请求未完成");this.status=status;this.code=code}}
 async function request(path,{method="GET",body,token,allowed,headers={}}={}){
@@ -55,10 +103,10 @@ async function getToken(force=false){
   if(deviceId){const live=linked();if(!live){void endSession(false);throw Error("已退出")}session=live.session}
   if((!force||original!==session.access_token)&&session.expires_at>Date.now()/1000+45)return session.access_token;
   if(!refreshTask){
-    const refresh=async()=>{
+    const refresh=async(valid=()=>true)=>{
       if(deviceId){const live=linked();if(!live||exiting)throw Error("已退出");session=live.session;if(session.access_token!==original&&session.expires_at>Date.now()/1000+45)return session.access_token}
-      try{const s=await request("/auth/v1/token?grant_type=refresh_token",{method:"POST",body:{refresh_token:session.refresh_token}});if(exiting)throw Error();remember(s);return session.access_token}
-      catch(e){if([400,401,403].includes(e.status))void endSession(false);throw e}
+      try{const s=await request("/auth/v1/token?grant_type=refresh_token",{method:"POST",body:{refresh_token:session.refresh_token}});if(exiting||!valid())throw Error("会话已改变");remember(s);return session.access_token}
+      catch(e){if(valid()&&[400,401,403].includes(e.status))void endSession(false);throw e}
     };
     refreshTask=(deviceId?withDeviceLock(refresh):refresh()).finally(()=>{refreshTask=null});
   }
@@ -98,13 +146,21 @@ async function syncRecords(){
     const next=String(rows[rows.length-1].id);if(next===last)throw Error("记录分页无变化");last=next;
   }
 }
-async function activate(){
+async function activate(beforeReveal){
   const user=await api("/auth/v1/user");if(!/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(user?.id))throw Error("账号无效");
   $("profile-email").textContent=typeof user.email==="string"?user.email:"未提供";uid=user.id;db=await openDB(uid);profile=identityFor((await get("profile"))?.value);
   const cached=await get("draft");draft=Object.assign(fresh(),cached?.draft||{});files=cached?.files||[];
-  await checkState();if(exiting||(deviceId&&(!linked()||!onlineStatus)))throw Error("无法验证设备会话");applyBinding();loadForm();$("loginPassword").value="";
+  await checkState();if(exiting||(deviceId&&(!linked()||!onlineStatus)))throw Error("无法验证设备会话");if(beforeReveal)await beforeReveal();applyBinding();loadForm();$("loginPassword").value="";
   $("loginPanel").hidden=true;$("app").hidden=false;display("list");
   try{await syncRecords();await drawList()}catch{toast("暂未同步服务器记录；当前仅显示此账号已缓存的历史。")}
+}
+function leaveRequestUUID(){
+  const c=window.crypto;
+  if(c&&typeof c.randomUUID==="function")return c.randomUUID();
+  if(!c||typeof c.getRandomValues!=="function")throw Object.assign(new Error("Secure random unavailable"),{code:"NO_SECURE_RANDOM"});
+  const b=c.getRandomValues(new Uint8Array(16));b[6]=(b[6]&15)|64;b[8]=(b[8]&63)|128;
+  const h=Array.from(b,n=>("0"+n.toString(16)).slice(-2)).join("");
+  return h.slice(0,8)+"-"+h.slice(8,12)+"-"+h.slice(12,16)+"-"+h.slice(16,20)+"-"+h.slice(20);
 }
 async function accountSubmit(){
   if(submitLock||pendingUploads||!uid)return;
@@ -118,7 +174,7 @@ async function accountSubmit(){
     if(!pending?.requestId){
       const error=validation();if(error){toast(error);return}
       await flushDraft();
-      pending={key:"pending",requestId:crypto.randomUUID(),snapshot:{...draft,...identityFor(draft)},files:files.slice()};
+      pending={key:"pending",requestId:leaveRequestUUID(),snapshot:{...draft,...identityFor(draft)},files:files.slice()};
       await write([pending]);
     }
     attempted=true;
@@ -135,6 +191,8 @@ async function accountSubmit(){
       try{if(pending?.requestId){const rows=await api("/rest/v1/leave_records?select=id,user_id,request_id,created_at,snapshot&user_id=eq."+uid+"&request_id=eq."+pending.requestId);if(rows.length)await write([asRecord(rows[0],pending.files),{key:"pending"}]);else await write([{key:"pending"}]);}}catch{ /* unknown outcome: retain original envelope for explicit retry */ }
       await checkState();toast(binding?.enabled===false?DISABLED:"账号无权创建记录，草稿已保留。")}
     else if(!confirmed && e.status===400){await write([{key:"pending"}]);toast("服务器未接受此次资料，请检查并修改草稿。")}
+    else if(!attempted&&e.code==="NO_SECURE_RANDOM")toast("当前浏览器无法安全生成提交编号，请更新微信后重试。");
+    else if(!attempted&&/^(QuotaExceededError|UnknownError|AbortError|InvalidStateError|DataCloneError|NotReadableError)$/.test(e.name))toast("本机未能暂存表单或附件，尚未发送；请保留本页，检查存储空间后重试。");
     else toast(confirmed?"服务器已保存，本机保存失败；请保留本页并重试。":attempted?"暂未确认提交结果，原提交和图片已保留，再次提交将核对同一笔。":"未提交，草稿仍保留在本机。");
   }finally{submitLock=false;paintState()}
 }
@@ -142,7 +200,7 @@ async function endSession(notify=true){
   if(exiting)return;exiting=true;
   // Hide previous user's DOM before awaiting disk/network; a fresh document clears all in-flight callbacks.
   $("app").hidden=true;$("dialog").close();$("loginPanel").hidden=false;$("loginButton").disabled=true;loginStatus("正在退出…");
-  const token=session?.access_token;sessionStorage.removeItem(SESSION_KEY);clearTimeout(expiryTimer);if(deviceId){const old=deviceId;await forgetDevice(old);deviceId=null}
+  const token=session?.access_token;tabSession(null);clearTimeout(expiryTimer);if(deviceId){const old=deviceId;await forgetDevice(old);deviceId=null}
   if(notify && uid){try{localStorage.setItem(SIGNOUT,JSON.stringify([uid,Date.now()]))}catch{}}
   try{if(db&&draft&&$("formview").classList.contains("on"))await flushDraft();else await draftWrites.catch(()=>{})}catch{}
   if(token&&config&&notify){try{await request("/auth/v1/logout?scope=local",{method:"POST",token,allowed:"empty"})}catch{}}
@@ -158,11 +216,30 @@ document.addEventListener("visibilitychange",()=>{if(!document.hidden&&uid)check
 setInterval(()=>{if(uid&&!document.hidden)checkState()},45000);
 $("loginForm").addEventListener("submit",async e=>{
   e.preventDefault();if(!config||$("loginButton").disabled)return;$("loginButton").disabled=true;loginStatus("正在登录…");const priorDevice=deviceEntry()?.id;
-  try{const s=await request("/auth/v1/token?grant_type=password",{method:"POST",body:{email:$("loginEmail").value.trim(),password:$("loginPassword").value}});if($("rememberDevice").checked&&navigator.locks){
-    try{await withDeviceLock(()=>{deviceId=crypto.randomUUID();const until=Date.now()+MAX_DEVICE_AGE;localStorage.setItem(DEVICE_KEY,JSON.stringify({id:deviceId,until}));remember(s);watchExpiry(until)})}catch{await forgetDevice(deviceId);deviceId=null;remember(s);$("rememberDevice").checked=false;toast("浏览器未允许记住设备，本次仍可使用。")}
-  }else{await forgetDevice(priorDevice);deviceId=null;remember(s)}await activate()}
-  catch(e){if(deviceId){const old=deviceId;await forgetDevice(old)}deviceId=null;clearTimeout(expiryTimer);sessionStorage.removeItem(SESSION_KEY);session=null;uid=null;binding=null;loginStatus(e.status===400||e.status===401?"邮箱或密码不正确，或账号尚未完成验证。":"登录未完成，请检查网络与账号配置。")}
-  finally{$("loginPassword").value="";$("loginButton").disabled=false}
+  inPasswordLogin=true;
+  try{
+    const s=await request("/auth/v1/token?grant_type=password",{method:"POST",body:{email:$("loginEmail").value.trim(),password:$("loginPassword").value}});
+    remember(s);
+    await activate(async()=>{
+      if(deviceStorageOK){
+        try{
+          await withDeviceLock(valid=>{
+            if(!valid()||exiting)throw Error("设备正忙");
+            if($("rememberDevice").checked&&!onlineStatus)throw Error("无法验证设备会话");
+            // Sample the user's final choice after authentication, immediately before
+            // revealing the account. The checkbox stays responsive while logging in.
+            if($("rememberDevice").checked){
+              const id=leaveRequestUUID(),until=Date.now()+MAX_DEVICE_AGE;
+              localStorage.setItem(DEVICE_KEY,JSON.stringify({id,until,session}));
+              deviceId=id;tabSession({deviceId:id});watchExpiry(until);
+            }else{dropDevice(priorDevice);tabSession(session)}
+          });
+        }catch{if($("rememberDevice").checked||priorDevice)throw Error("无法保存设备选择");tabSession(session)}
+      }else tabSession(session);
+      inPasswordLogin=false;
+    });
+  }catch(e){if(deviceId){const old=deviceId;await forgetDevice(old)}deviceId=null;clearTimeout(expiryTimer);tabSession(null);session=null;uid=null;binding=null;loginStatus(e.status===400||e.status===401?"邮箱或密码不正确，或账号尚未完成验证。":e.message==="无法保存设备选择"?"未能记住此设备，请重试或取消勾选后登录。":"登录未完成，请检查网络与账号配置。")}
+  finally{inPasswordLogin=false;$("loginPassword").value="";$("loginButton").disabled=false}
 });
 (async()=>{
   try{
@@ -170,16 +247,17 @@ $("loginForm").addEventListener("submit",async e=>{
     if(!/^https:\/\/[a-z0-9-]+\.supabase\.co\/?$/.test(c.url)||!/^sb_publishable_[A-Za-z0-9_-]+$/.test(c.publishableKey))throw Error();
     config={url:u.origin,publishableKey:c.publishableKey};
   }catch{loginStatus("登录服务尚未配置或暂不可用。未打开本机历史，也未创建记录。");return}
-  if(!navigator.locks){$("rememberDevice").disabled=true;$("rememberHint").textContent="当前浏览器不支持记住设备。"}
+  deviceStorageOK=await probeDevice();
+  if(!deviceStorageOK){$("rememberDevice").disabled=true;$("rememberDevice").checked=false;$("rememberHint").textContent="此页面暂时无法保存登录状态，仍可正常登录。"}
   let saved;try{saved=JSON.parse(sessionStorage.getItem(SESSION_KEY)||"null")}catch{}
-  if(!saved?.access_token&&navigator.locks){
+  if(!saved?.access_token&&deviceStorageOK){
     const d=deviceEntry();if(d?.id&&d.session?.access_token&&d.session?.refresh_token&&d.until>Date.now()&&(!saved?.deviceId||saved.deviceId===d.id)){
-      deviceId=d.id;saved=d.session;sessionStorage.setItem(SESSION_KEY,JSON.stringify({deviceId}));watchExpiry(d.until);
+      deviceId=d.id;saved=d.session;tabSession({deviceId});watchExpiry(d.until);
     }else{if(d?.id&&d.until<=Date.now())await forgetDevice(d.id);saved=null;}
   }
   if(saved?.access_token){try{session=saved;await activate();return}catch(e){
     if(deviceId&&[400,401,403].includes(e.status)){const old=deviceId;await forgetDevice(old)}
-    if(exiting)return;deviceId=null;clearTimeout(expiryTimer);session=null;uid=null;binding=null;sessionStorage.removeItem(SESSION_KEY);
+    if(exiting)return;deviceId=null;clearTimeout(expiryTimer);session=null;uid=null;binding=null;tabSession(null);
   }}
   $("loginButton").disabled=false;loginStatus("请使用管理员创建的账号登录。");
 })();
