@@ -18,17 +18,17 @@ dialog{width:100%;max-width:480px;max-height:88dvh;margin:auto auto 0;border:0;p
 
 .photo-wrap{position:relative;display:inline-flex;flex:none}.photo-wrap>button:first-child{padding:0;border:0;background:none}.remove-photo{position:absolute;right:-5px;top:-5px;width:23px;height:23px;border:0;border-radius:50%;background:#333b;color:white;font-size:18px;line-height:1;display:grid;place-items:center}.photo-count{align-self:center;color:#999;font-size:13px}.action:active,.submit:not(:disabled):active,.more:active,.upload:not(:disabled):active,.picker:active,.link:active,.record:active{transform:scale(.97);filter:brightness(.92);transition:transform .08s ease,filter .08s ease}.submit:disabled{opacity:.55;cursor:wait}@media(prefers-reduced-motion:reduce){button{transition:none!important}}
 .top>button:last-child{width:auto;display:flex;align-items:center;gap:7px}
-.detail-note{margin:0;padding:14px 18px;background:var(--line);color:var(--line);text-align:center;font-size:12px;line-height:1.6}
+
 .avatar-options{display:flex;flex-wrap:wrap;gap:10px}
 .avatar-option{display:flex;align-items:center;gap:6px;cursor:pointer;min-height:52px;font-size:14px}
 .avatar-option .avatar{width:40px;height:40px}
 .avatar-option input{accent-color:var(--blue);margin:0}
 .avatar-option:has(input:checked) .avatar{outline:2px solid var(--blue);outline-offset:2px}
-.approved-person{display:grid;grid-template-columns:48px minmax(0,1fr);column-gap:10px;row-gap:6px;align-items:start;position:relative;min-height:70px}
+.approved-person{display:grid;grid-template-columns:48px minmax(0,1fr);column-gap:10px;row-gap:2px;align-items:start;min-height:70px}
 .approved-person>.avatar{grid-column:1;grid-row:1}
 .approved-person>.who{grid-column:2;grid-row:1}
-.approved-person>.agreed{position:absolute;top:43px;bottom:auto;left:-4px;right:auto;width:56px;min-width:0;box-sizing:border-box;padding:2px 0;line-height:16px;font-size:12px;z-index:1}
-.approved-person>.opinion{grid-column:2;grid-row:2;align-self:center;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.approved-person>.agreed{position:static;grid-column:1;grid-row:2;justify-self:center;align-self:center;width:56px;min-width:0;box-sizing:border-box;padding:2px 0;line-height:16px;font-size:12px}
+.approved-person>.opinion{grid-column:2;grid-row:2;align-self:center;min-width:0;white-space:normal;overflow-wrap:anywhere}
 .top-actions{display:flex;justify-self:end;align-items:center;gap:5px}
 .top-actions .mini-control{display:grid;position:relative;place-items:center}
 .top-actions .mini-control::before,.top-actions .mini-control::after{grid-area:1/1;box-sizing:border-box;border:2px solid currentColor;border-radius:50%}
@@ -94,7 +94,7 @@ html[data-leave-nav="dark"] .app .top{background:#000;color:#fff}html:fullscreen
 <section class="section" id="dcampusse"><h2>请假去向</h2><dl class="rows detail"><div class="row"><dt>是否离校</dt><dd id="dcampus"></dd></div><div id="detailAway" hidden><div class="row"><dt>目的地</dt><dd id="ddestination"></dd></div><div class="row"><dt>详细地址</dt><dd id="daddress"></dd></div><div class="row"><dt>紧急联系人</dt><dd id="dcontact"></dd></div><div class="row"><dt>联系电话</dt><dd><a id="dphone" class="link"></a></dd></div></div></dl></section>
 <section class="section"><h2>附加信息</h2><dl class="rows detail"><div class="row"><dt><span class="wrap-label">请假期间</span><wbr><span class="wrap-label">是否外宿</span></dt><dd id="dovernight"></dd></div><div class="row"><dt><span class="wrap-label">离校交通</span><wbr><span class="wrap-label">方式</span></dt><dd id="dtransport"></dd></div></dl></section>
 <section class="section"><h2>审批流程</h2><div class="timeline"><div class="node"><h3>发起申请</h3><div class="person"><img src="./student.svg" class="avatar" alt=""><div class="who"><div class="personline"><span class="personname" id="dinitiator"></span><time class="persondate" id="dapply"></time></div><div class="dept" id="dcollege"></div></div></div></div><div class="node approved"><h3>审批人</h3><div class="person approved-person"><img src="./approver.png" class="avatar" id="dapproverAvatar" alt="辅导员头像"><div class="who"><div class="personline"><span class="personname" id="dapproverName"></span><time class="persondate" id="dapprove"></time></div><div class="dept" id="dapproverCollege"></div></div><span class="agreed">已同意</span><div class="opinion" id="dapprovalOpinion">报备纪律委员 及时销假</div></div></div></div></section>
-<p class="detail-note">演示记录 · 本地模拟，不代表真实审批</p>
+
 </main><footer class="footer"><button class="more" data-act="menu"><svg viewBox="0 0 24 20"><path d="M2 1h20v3H2zm4 7h12v3H6zm4 7h4v3h-4z"/></svg>更多</button><button class="action revoke" id="revokeLeave" data-act="noop" type="button">撤销请假申请</button><button class="action" id="extendLeave" data-act="previewExtend" type="button" hidden>续假</button><button class="action blue" id="finishLeave" data-act="previewFinish" type="button" hidden>销假</button></footer></section>
 </div>
 <dialog id="dialog"><header class="dhead"><strong id="dheading"></strong><button class="close" data-act="dismiss" aria-label="关闭">×</button></header><div class="dbody" id="dbody"></div></dialog><div id="toast" class="toast" role="status" hidden></div>
