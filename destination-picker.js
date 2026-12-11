@@ -1,0 +1,17 @@
+(()=>{
+const dialog=document.createElement('dialog');dialog.id='regionSheet';dialog.setAttribute('aria-labelledby','regionTitle');dialog.innerHTML='<header><b id="regionTitle">请选择目的地</b><button type="button" aria-label="关闭">×</button></header><nav aria-label="选择层级"></nav><section aria-label="地区列表"></section>';document.body.append(dialog);
+const nav=dialog.querySelector('nav'),list=dialog.querySelector('section');let data,serial=0,done,original='',p=-1,c=-1,d=-1,level=0;
+const name=(n)=>typeof n==='string'?n:n[0];
+const cities=()=>data?.[p]?.[1]||[],districts=()=>cities()[c]?.[1]||[],skip=()=>cities().length===1&&cities()[0][0]===data[p][0];
+const btn=(label,fn,container,selected=false)=>{const b=document.createElement('button');b.type='button';b.textContent=label;b.onclick=fn;if(selected)b.setAttribute('aria-current','true');container.append(b);return b};
+function commit(value){if(!value)return;dialog.close();done(value)}
+function manual(){nav.replaceChildren();list.replaceChildren();btn('返回地区列表',render,nav);const field=document.createElement('input');field.maxLength=160;field.placeholder='输入目的地名称';field.setAttribute('aria-label','目的地名称');field.value=original;list.append(field);btn('使用这个目的地',()=>commit(field.value.trim()),list);field.focus()}
+function render(){nav.replaceChildren();list.replaceChildren();list.scrollTop=0;
+if(!data){list.textContent='地区列表暂不可用。';btn('手动填写目的地',manual,list);return}
+const branches=[data,cities(),districts()],ix=[p,c,d],steps=level===0?[0]:level===1?[0,1]:skip()?[0,2]:[0,1,2];
+for(const n of steps)btn(branches[n][ix[n]]?name(branches[n][ix[n]]):'请选择',()=>{level=n;render()},nav,n===level);
+let selected;branches[level].forEach((item,i)=>{const b=btn(name(item),()=>{if(level===0){p=i;c=-1;d=-1;if(!cities().length)return commit(name(item));if(skip()){c=0;level=2;if(!districts().length)return commit(name(item))}else level=1}else if(level===1){c=i;d=-1;if(!districts().length)return commit(data[p][0]+'/'+name(item));level=2}else{d=i;return commit([data[p][0],...(skip()?[]:[cities()[c][0]]),name(item)].filter((v,i,a)=>!i||v!==a[i-1]).join('/'))}render()},list,i===ix[level]);if(i===ix[level])selected=b});
+if(level===0)btn('其他地区 / 手动填写',manual,list);if(selected)list.scrollTop=Math.max(0,selected.offsetTop-list.offsetTop-list.clientHeight/3)}
+dialog.querySelector('header button').onclick=()=>dialog.close();dialog.onclick=e=>{if(e.target===dialog){const r=dialog.getBoundingClientRect();if(e.clientY<r.top||e.clientX<r.left||e.clientX>r.right)dialog.close()}};
+window.openLeaveDestination=async(value,cb)=>{if(dialog.open)return;const token=++serial;done=cb;original=value||'';nav.replaceChildren();list.textContent='正在加载地区…';dialog.showModal();try{if(!data){const res=await fetch('./leave-regions.json');if(!res.ok)throw Error();const rows=await res.json();if(!Array.isArray(rows)||!rows.length)throw Error();data=rows}}catch{}if(!dialog.open||token!==serial)return;p=c=d=-1;level=0;if(data){const parts=original.split('/');p=data.findIndex(row=>row[0]===parts[0]);if(p>=0){c=skip()?0:cities().findIndex(row=>row[0]===parts[1]);level=c<0?1:2;if(c>=0){d=districts().indexOf(parts[parts.length-1]);if(!districts().length)level=skip()?0:1}}}render()};
+})();
