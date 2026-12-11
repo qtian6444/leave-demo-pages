@@ -2,6 +2,14 @@
 // Supabase Auth and PostgREST, same data contract as supabase/migrations. Only the publishable key is accepted.
 let config, session=null, uid=null, binding=null, onlineStatus=false, busyCheck=null, refreshTask=null, exiting=false;
 const SESSION_KEY="leave-demo-auth-v1", SIGNOUT="leave-demo-signed-out", DISABLED="账号已停用，可查看已有记录。";
+const DEVICE_KEY="leave-demo-remembered-v1",MAX_DEVICE_AGE=7*24*60*60*1000;
+let deviceId=null,expiryTimer=null;
+function deviceEntry(){try{return JSON.parse(localStorage.getItem(DEVICE_KEY)||"null")}catch{return null}}
+function linked(){const d=deviceEntry();return d?.id===deviceId&&d.until>Date.now()?d:null}
+function watchExpiry(until){clearTimeout(expiryTimer);expiryTimer=setTimeout(()=>{if(deviceId&&!linked())endSession(false)},Math.max(1,until-Date.now()))}
+function withDeviceLock(fn){return navigator.locks.request(DEVICE_KEY,fn)}
+function dropDevice(id){try{if(id&&deviceEntry()?.id===id)localStorage.removeItem(DEVICE_KEY)}catch{}}
+async function forgetDevice(id){if(!id)return;try{await withDeviceLock(()=>dropDevice(id))}catch{dropDevice(id)}}
 const loginStatus=message=>{$("loginStatus").textContent=message};
 function accountWritable(){return !!(uid && binding?.enabled && onlineStatus && !exiting)}
 function paintState(){
@@ -11,6 +19,9 @@ function paintState(){
   $("accountStatus").textContent=!binding?"未绑定账号资料，仅可查看自己的历史记录。":!binding.enabled?DISABLED:!onlineStatus?"暂时无法验证账号，可查看已有记录。":"已登录";
   document.querySelectorAll('[data-act="new"],[data-act="newFromMenu"],[data-act="submit"]').forEach(b=>b.disabled=!writable||submitLock||pendingUploads>0);
   $("studentName").readOnly=$("college").readOnly=$("approverName").readOnly=!binding?.is_owner;
+  const bound=binding&&!binding.is_owner?binding:null;
+  const hidden={name:!!bound?.student_name?.trim(),college:!!bound?.college?.trim(),counselor:!!bound?.counselor_name?.trim(),"counselor-avatar":["male","female"].includes(bound?.counselor_avatar)};
+  for(const row of $("formview").querySelectorAll("[data-bound-field]"))row.hidden=hidden[row.dataset.boundField]===true;
 }
 function applyBinding(){
   if(binding && !binding.is_owner){
@@ -21,7 +32,11 @@ function applyBinding(){
 function remember(s){
   if(!s?.access_token||!s.refresh_token)throw Error("无有效会话");
   session={access_token:s.access_token,refresh_token:s.refresh_token,expires_at:Number(s.expires_at)||Math.floor(Date.now()/1000)+Number(s.expires_in||0)};
-  sessionStorage.setItem(SESSION_KEY,JSON.stringify(session));
+  if(deviceId){
+    const d=linked();if(!d||exiting)throw Error("已退出");
+    d.session=session;localStorage.setItem(DEVICE_KEY,JSON.stringify(d));
+    sessionStorage.setItem(SESSION_KEY,JSON.stringify({deviceId}));
+  }else sessionStorage.setItem(SESSION_KEY,JSON.stringify(session));
 }
 class RequestFailure extends Error{constructor(status,code){super("服务请求未完成");this.status=status;this.code=code}}
 async function request(path,{method="GET",body,token,allowed,headers={}}={}){
@@ -34,12 +49,17 @@ async function request(path,{method="GET",body,token,allowed,headers={}}={}){
 }
 async function getToken(force=false){
   if(!session||exiting)throw Error("未登录");
-  if(!force && session.expires_at>Date.now()/1000+45)return session.access_token;
-  if(!refreshTask)refreshTask=(async()=>{
-    // Refresh tokens are tab-local; parallel data requests share this one refresh.
-    try{const s=await request("/auth/v1/token?grant_type=refresh_token",{method:"POST",body:{refresh_token:session.refresh_token}});if(exiting)throw Error();remember(s);return session.access_token}
-    catch(e){if([400,401,403].includes(e.status))endSession(false);throw e}
-  })().finally(()=>{refreshTask=null});
+  const original=session.access_token;
+  if(deviceId){const live=linked();if(!live){void endSession(false);throw Error("已退出")}session=live.session}
+  if((!force||original!==session.access_token)&&session.expires_at>Date.now()/1000+45)return session.access_token;
+  if(!refreshTask){
+    const refresh=async()=>{
+      if(deviceId){const live=linked();if(!live||exiting)throw Error("已退出");session=live.session;if(session.access_token!==original&&session.expires_at>Date.now()/1000+45)return session.access_token}
+      try{const s=await request("/auth/v1/token?grant_type=refresh_token",{method:"POST",body:{refresh_token:session.refresh_token}});if(exiting)throw Error();remember(s);return session.access_token}
+      catch(e){if([400,401,403].includes(e.status))void endSession(false);throw e}
+    };
+    refreshTask=(deviceId?withDeviceLock(refresh):refresh()).finally(()=>{refreshTask=null});
+  }
   return refreshTask;
 }
 async function api(path,opts={}){
@@ -80,7 +100,7 @@ async function activate(){
   const user=await api("/auth/v1/user");if(!/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(user?.id))throw Error("账号无效");
   uid=user.id;db=await openDB(uid);profile=identityFor((await get("profile"))?.value);
   const cached=await get("draft");draft=Object.assign(fresh(),cached?.draft||{});files=cached?.files||[];
-  await checkState();applyBinding();loadForm();$("loginPassword").value="";
+  await checkState();if(exiting||(deviceId&&(!linked()||!onlineStatus)))throw Error("无法验证设备会话");applyBinding();loadForm();$("loginPassword").value="";
   $("loginPanel").hidden=true;$("app").hidden=false;display("list");
   try{await syncRecords();await drawList()}catch{toast("暂未同步服务器记录；当前仅显示此账号已缓存的历史。")}
 }
@@ -120,14 +140,14 @@ async function endSession(notify=true){
   if(exiting)return;exiting=true;
   // Hide previous user's DOM before awaiting disk/network; a fresh document clears all in-flight callbacks.
   $("app").hidden=true;$("dialog").close();$("loginPanel").hidden=false;$("loginButton").disabled=true;loginStatus("正在退出…");
-  const token=session?.access_token;sessionStorage.removeItem(SESSION_KEY);
+  const token=session?.access_token;sessionStorage.removeItem(SESSION_KEY);clearTimeout(expiryTimer);if(deviceId){const old=deviceId;await forgetDevice(old);deviceId=null}
   if(notify && uid){try{localStorage.setItem(SIGNOUT,JSON.stringify([uid,Date.now()]))}catch{}}
   try{if(db&&draft&&$("formview").classList.contains("on"))await flushDraft();else await draftWrites.catch(()=>{})}catch{}
   if(token&&config&&notify){try{await request("/auth/v1/logout?scope=local",{method:"POST",token,allowed:"empty"})}catch{}}
   location.reload();
 }
 $("logoutButton").onclick=()=>endSession();
-window.addEventListener("storage",e=>{if(e.key===SIGNOUT&&e.newValue){try{if(uid===JSON.parse(e.newValue)[0])endSession(false)}catch{}}});
+window.addEventListener("storage",e=>{if(e.key===DEVICE_KEY&&deviceId&&!linked()){void endSession(false);return}if(e.key===SIGNOUT&&e.newValue){try{if(uid===JSON.parse(e.newValue)[0])endSession(false)}catch{}}});
 window.addEventListener("pageshow",()=>{if(uid)checkState()});
 window.addEventListener("focus",()=>{if(uid)checkState()});
 window.addEventListener("online",()=>{if(uid)checkState()});
@@ -135,9 +155,11 @@ window.addEventListener("offline",()=>{onlineStatus=false;paintState()});
 document.addEventListener("visibilitychange",()=>{if(!document.hidden&&uid)checkState();else if(uid&&db&&$("formview").classList.contains("on"))flushDraft().catch(()=>{})});
 setInterval(()=>{if(uid&&!document.hidden)checkState()},45000);
 $("loginForm").addEventListener("submit",async e=>{
-  e.preventDefault();if(!config||$("loginButton").disabled)return;$("loginButton").disabled=true;loginStatus("正在登录…");
-  try{const s=await request("/auth/v1/token?grant_type=password",{method:"POST",body:{email:$("loginEmail").value.trim(),password:$("loginPassword").value}});remember(s);await activate()}
-  catch(e){sessionStorage.removeItem(SESSION_KEY);session=null;loginStatus(e.status===400||e.status===401?"邮箱或密码不正确，或账号尚未完成验证。":"登录未完成，请检查网络与账号配置。")}
+  e.preventDefault();if(!config||$("loginButton").disabled)return;$("loginButton").disabled=true;loginStatus("正在登录…");const priorDevice=deviceEntry()?.id;
+  try{const s=await request("/auth/v1/token?grant_type=password",{method:"POST",body:{email:$("loginEmail").value.trim(),password:$("loginPassword").value}});if($("rememberDevice").checked&&navigator.locks){
+    try{await withDeviceLock(()=>{deviceId=crypto.randomUUID();const until=Date.now()+MAX_DEVICE_AGE;localStorage.setItem(DEVICE_KEY,JSON.stringify({id:deviceId,until}));remember(s);watchExpiry(until)})}catch{await forgetDevice(deviceId);deviceId=null;remember(s);$("rememberDevice").checked=false;toast("浏览器未允许记住设备，本次仍可使用。")}
+  }else{await forgetDevice(priorDevice);deviceId=null;remember(s)}await activate()}
+  catch(e){if(deviceId){const old=deviceId;await forgetDevice(old)}deviceId=null;clearTimeout(expiryTimer);sessionStorage.removeItem(SESSION_KEY);session=null;uid=null;binding=null;loginStatus(e.status===400||e.status===401?"邮箱或密码不正确，或账号尚未完成验证。":"登录未完成，请检查网络与账号配置。")}
   finally{$("loginPassword").value="";$("loginButton").disabled=false}
 });
 (async()=>{
@@ -146,7 +168,16 @@ $("loginForm").addEventListener("submit",async e=>{
     if(!/^https:\/\/[a-z0-9-]+\.supabase\.co\/?$/.test(c.url)||!/^sb_publishable_[A-Za-z0-9_-]+$/.test(c.publishableKey))throw Error();
     config={url:u.origin,publishableKey:c.publishableKey};
   }catch{loginStatus("登录服务尚未配置或暂不可用。未打开本机历史，也未创建记录。");return}
+  if(!navigator.locks){$("rememberDevice").disabled=true;$("rememberHint").textContent="当前浏览器不支持记住设备。"}
   let saved;try{saved=JSON.parse(sessionStorage.getItem(SESSION_KEY)||"null")}catch{}
-  if(saved){try{session=saved;await activate();return}catch{session=null}}
+  if(!saved?.access_token&&navigator.locks){
+    const d=deviceEntry();if(d?.id&&d.session?.access_token&&d.session?.refresh_token&&d.until>Date.now()&&(!saved?.deviceId||saved.deviceId===d.id)){
+      deviceId=d.id;saved=d.session;sessionStorage.setItem(SESSION_KEY,JSON.stringify({deviceId}));watchExpiry(d.until);
+    }else{if(d?.id&&d.until<=Date.now())await forgetDevice(d.id);saved=null;}
+  }
+  if(saved?.access_token){try{session=saved;await activate();return}catch(e){
+    if(deviceId&&[400,401,403].includes(e.status)){const old=deviceId;await forgetDevice(old)}
+    if(exiting)return;deviceId=null;clearTimeout(expiryTimer);session=null;uid=null;binding=null;sessionStorage.removeItem(SESSION_KEY);
+  }}
   $("loginButton").disabled=false;loginStatus("请使用管理员创建的账号登录。");
 })();
