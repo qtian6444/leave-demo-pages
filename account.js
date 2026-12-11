@@ -17,6 +17,8 @@ function paintState(){
   $("formscroll").inert=!writable||submitLock;
   if(!writable && pick && $("dialog").open){pick=null;$("dialog").close()}
   $("accountStatus").textContent=!binding?"未绑定账号资料，仅可查看自己的历史记录。":!binding.enabled?DISABLED:!onlineStatus?"暂时无法验证账号，可查看已有记录。":"已登录";
+  const notice=$("listAccountNote");notice.hidden=!!(binding?.enabled&&onlineStatus);notice.textContent=notice.hidden?"":$("accountStatus").textContent;
+  for(const [id,value] of [["profile-student",binding?.student_name],["profile-college",binding?.college],["profile-counselor",binding?.counselor_name]])$(id).textContent=value||"未绑定";
   document.querySelectorAll('[data-act="new"],[data-act="newFromMenu"],[data-act="submit"]').forEach(b=>b.disabled=!writable||submitLock||pendingUploads>0);
   $("studentName").readOnly=$("college").readOnly=$("approverName").readOnly=!binding?.is_owner;
   const bound=binding&&!binding.is_owner?binding:null;
@@ -98,7 +100,7 @@ async function syncRecords(){
 }
 async function activate(){
   const user=await api("/auth/v1/user");if(!/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(user?.id))throw Error("账号无效");
-  uid=user.id;db=await openDB(uid);profile=identityFor((await get("profile"))?.value);
+  $("profile-email").textContent=typeof user.email==="string"?user.email:"未提供";uid=user.id;db=await openDB(uid);profile=identityFor((await get("profile"))?.value);
   const cached=await get("draft");draft=Object.assign(fresh(),cached?.draft||{});files=cached?.files||[];
   await checkState();if(exiting||(deviceId&&(!linked()||!onlineStatus)))throw Error("无法验证设备会话");applyBinding();loadForm();$("loginPassword").value="";
   $("loginPanel").hidden=true;$("app").hidden=false;display("list");
