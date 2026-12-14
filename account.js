@@ -5,6 +5,11 @@ const SESSION_KEY="leave-demo-auth-v1", SIGNOUT="leave-demo-signed-out", DISABLE
 const DEVICE_KEY="leave-demo-remembered-v1",MAX_DEVICE_AGE=7*24*60*60*1000;
 let deviceId=null,expiryTimer=null,deviceStorageOK=false,deviceLockDb,rememberLockMode="",inPasswordLogin=false;
 function tabSession(value){try{if(value===null)sessionStorage.removeItem(SESSION_KEY);else sessionStorage.setItem(SESSION_KEY,JSON.stringify(value));return true}catch{return false}}
+function waitForRead(work,ms,code){
+  let timer;
+  const expired=new Promise((_,reject)=>{timer=setTimeout(()=>reject(Object.assign(Error(code),{code})),ms)});
+  return Promise.race([work,expired]).finally(()=>clearTimeout(timer));
+}
 function lockDatabase(){
   if(!deviceLockDb)deviceLockDb=new Promise((resolve,reject)=>{
     const req=indexedDB.open("leave-demo-device-mutex-v1",1);
@@ -27,12 +32,28 @@ async function changeLease(owner,release=false){
       if(release){if(lease?.owner===owner)st.delete(DEVICE_KEY)}
       else if(!lease||lease.until<=now){until=now+30000;st.put({owner,until},DEVICE_KEY)}
     };
-    tx.oncomplete=()=>resolve(until);tx.onerror=tx.onabort=()=>reject(tx.error||Error("设备存储不可用"));
+    const timer=setTimeout(()=>{try{tx.abort()}catch{}reject(Error("设备存储超时"))},3500);
+    tx.oncomplete=()=>{clearTimeout(timer);resolve(until)};
+    tx.onerror=tx.onabort=()=>{clearTimeout(timer);reject(tx.error||Error("设备存储不可用"))};
   });
 }
 async function withDeviceLock(fn){
-  if(rememberLockMode==="web")return navigator.locks.request(DEVICE_KEY,()=>fn(()=>true));
-  const owner=leaveRequestUUID(),deadline=Date.now()+32000;
+  if(rememberLockMode==="web"){
+    const ctl=new AbortController();
+    let timer;
+    const queued=new Promise((_,reject)=>{
+      timer=setTimeout(()=>{ctl.abort();reject(Error("设备正被其他页面使用"))},5000);
+    });
+    try{
+      const request=navigator.locks.request(DEVICE_KEY,{signal:ctl.signal},()=>{
+        clearTimeout(timer);
+        if(ctl.signal.aborted)throw Error("设备锁已取消");
+        return fn(()=>true);
+      });
+      return await Promise.race([request,queued]);
+    }finally{clearTimeout(timer)}
+  }
+  const owner=leaveRequestUUID(),deadline=Date.now()+5000;
   while(Date.now()<deadline){
     const until=await changeLease(owner);
     if(until){try{return await fn(()=>Date.now()<until)}finally{await changeLease(owner,true).catch(()=>{})}}
@@ -45,7 +66,7 @@ async function probeDevice(){
   try{localStorage.setItem(k,k);if(localStorage.getItem(k)!==k)return false} catch{return false}
   finally{try{localStorage.removeItem(k)}catch{}}
   if(typeof navigator.locks?.request==="function"){
-    try{await navigator.locks.request(DEVICE_KEY,{ifAvailable:true},()=>{});rememberLockMode="web";return true}catch{}
+    try{await waitForRead(navigator.locks.request(DEVICE_KEY,{ifAvailable:true},()=>{}),2000,"LOCK_PROBE");rememberLockMode="web";return true}catch(e){if(e.code==="LOCK_PROBE")return false}
   }
   try{await lockDatabase();rememberLockMode="idb";return true}catch{return false}
 }
@@ -156,8 +177,11 @@ async function syncRecords(){
 function clearSignoutURL(){const here=new URL(location.href);if(here.searchParams.has("leave_signed_out")){here.searchParams.delete("leave_signed_out");history.replaceState(history.state,"",here.href)}}
 async function activate(beforeReveal){
   const user=await api("/auth/v1/user");if(!/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(user?.id))throw Error("账号无效");
-  $("profile-email").textContent=typeof user.email==="string"?user.email:"未提供";uid=user.id;db=await openDB(uid);profile=identityFor((await get("profile"))?.value);
-  const cached=await get("draft");draft=Object.assign(fresh(),cached?.draft||{});files=cached?.files||[];
+  $("profile-email").textContent=typeof user.email==="string"?user.email:"未提供";
+  db=await openDB(user.id);
+  const [storedProfile,cached]=await waitForRead(Promise.all([get("profile"),get("draft")]),5000,"LOCAL_STORE");
+  profile=identityFor(storedProfile?.value);
+  draft=Object.assign(fresh(),cached?.draft||{});files=cached?.files||[];uid=user.id;
   await checkState();if(exiting||(deviceId&&(!linked()||!onlineStatus)))throw Error("无法验证设备会话");if(beforeReveal)await beforeReveal();applyBinding();loadForm();$("loginPassword").value="";
   $("loginPanel").hidden=true;$("app").hidden=false;display("list");
   try{await syncRecords();await drawList()}catch{toast("暂未同步服务器记录；当前仅显示此账号已缓存的历史。")}
@@ -259,8 +283,9 @@ $("loginForm").addEventListener("submit",async e=>{
   try{
     const s=await request("/auth/v1/token?grant_type=password",{method:"POST",body:{email:$("loginEmail").value.trim(),password:$("loginPassword").value}});
     remember(s);
+    loginStatus("已验证账号，正在读取资料…");
     await activate(async()=>{
-      if(deviceStorageOK){
+      if(deviceStorageOK&&($("rememberDevice").checked||priorDevice||deviceEntry()?.id)){
         try{
           await withDeviceLock(valid=>{
             if(!valid()||exiting)throw Error("设备正忙");
@@ -277,11 +302,23 @@ $("loginForm").addEventListener("submit",async e=>{
       }else tabSession(session);
       clearSignoutURL();inPasswordLogin=false;
     });
-  }catch(e){if(deviceId){const old=deviceId;await forgetDevice(old)}deviceId=null;clearTimeout(expiryTimer);tabSession(null);session=null;uid=null;binding=null;loginStatus(e.code==="LOCAL_STORE"?LOCAL_STORE_NOTE:e.status===400||e.status===401?"邮箱或密码不正确，或账号尚未完成验证。":e.message==="无法保存设备选择"?"未能记住此设备，请重试或取消勾选后登录。":"登录未完成，请检查网络与账号配置。")}
+  }catch(e){
+    const authAccepted=!!session;
+    if(deviceId){const old=deviceId;await forgetDevice(old)}
+    deviceId=null;clearTimeout(expiryTimer);tabSession(null);session=null;uid=null;binding=null;onlineStatus=false;
+    if(db){db.close();db=null}
+    loginStatus(e.code==="LOCAL_STORE"?LOCAL_STORE_NOTE+"〔L04〕":
+      e.message==="无法保存设备选择"?"设备暂时忙，请关闭其他工作台页面，取消勾选“记住此设备”后重试。〔L05〕":
+      e.status===429?"登录请求过于频繁，请稍后重试。〔L06〕":
+      !authAccepted&&(e.status===400||e.status===401)?"邮箱或密码不正确，或账号尚未完成验证。":
+      authAccepted?"账号已验证，读取资料失败，请稍后重试。〔L03〕":
+      "无法完成登录验证，请切换网络后重试。〔L02〕")
+  }
   finally{inPasswordLogin=false;$("loginPassword").value="";$("loginButton").disabled=false}
 });
 async function startLogin(){
   const button=$("loginButton");button.disabled=true;button.onclick=null;button.type="submit";button.textContent="登录";loginStatus("正在检查登录服务…");
+  if(typeof AbortController!=="function"||typeof fetch!=="function")throw Error("unsupported browser");
   const ctl=new AbortController(),timeout=setTimeout(()=>ctl.abort(),10000);
   try{
     const res=await fetch("./leave-config.json",{cache:"no-store",signal:ctl.signal});
@@ -289,7 +326,7 @@ async function startLogin(){
     if(!/^https:\/\/[a-z0-9-]+\.supabase\.co\/?$/.test(c.url)||!/^sb_publishable_[A-Za-z0-9_-]+$/.test(c.publishableKey))throw Error();
     config={url:u.origin,publishableKey:c.publishableKey};
   }catch{
-    config=null;button.type="button";button.textContent="重新连接";button.onclick=startLogin;button.disabled=false;
+    config=null;button.type="button";button.textContent="重新连接";button.onclick=bootLogin;button.disabled=false;
     loginStatus("暂时无法连接登录服务，请检查网络后重试。");return;
   }finally{clearTimeout(timeout)}
   deviceStorageOK=await probeDevice();
@@ -303,11 +340,21 @@ async function startLogin(){
     }else{if(d?.id&&d.until<=Date.now())await forgetDevice(d.id);saved=null;}
   }
   let resumeHint="";
-  if(saved?.access_token){try{session=saved;await activate();return}catch(e){
+  if(saved?.access_token){try{loginStatus("正在恢复上次登录…");session=saved;await activate();return}catch(e){
     if(e.code==="LOCAL_STORE")resumeHint=LOCAL_STORE_NOTE;
+    if(db){db.close();db=null}
     if(deviceId&&[400,401,403].includes(e.status)){const old=deviceId;await forgetDevice(old)}
     if(exiting)return;deviceId=null;clearTimeout(expiryTimer);session=null;uid=null;binding=null;tabSession(null);
   }}
   $("loginButton").disabled=false;loginStatus(resumeHint||"请使用管理员创建的账号登录。");
 }
-void startLogin();
+function bootLogin(){
+  startLogin().catch(()=>{
+    if(!$("app").hidden)return;
+    config=null;
+    const b=$("loginButton");b.type="button";b.textContent="刷新重试";b.onclick=()=>location.reload();b.disabled=false;
+    loginStatus("登录组件无法启动，请刷新或在系统浏览器中打开。〔L01〕");
+  });
+}
+if(window.leaveLoginReady)window.leaveLoginReady();
+bootLogin();

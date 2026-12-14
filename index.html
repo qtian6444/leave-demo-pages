@@ -236,7 +236,32 @@ async function shrink(file){if(file.type==="image/svg+xml"){const raw=await file
 $("files").addEventListener("change",async e=>{const selected=[...e.target.files],slots=Math.max(0,10-files.length-pendingFiles),batch=selected.slice(0,slots);e.target.value="";if(selected.length>slots)toast("证明材料最多上传10张");if(!batch.length)return;pendingUploads++;pendingFiles+=batch.length;const submitButton=document.querySelector('[data-act="submit"]');if(submitButton)submitButton.disabled=true;drawFiles();try{for(const f of batch){if(!f.type.startsWith("image/")){toast("只能添加图片");continue}if(f.size>12*1024*1024){toast("图片不能超过12 MB");continue}try{files.push({name:f.name,data:await shrink(f)});drawFiles()}catch{toast("图片读取失败")}}}finally{pendingUploads--;pendingFiles-=batch.length;drawFiles();if(submitButton)submitButton.disabled=pendingUploads>0;saveDraft()}});
 // Authenticated initialization is owned by account.js. No anonymous DB is opened.
 if("serviceWorker"in navigator&&/^https?:$/.test(location.protocol))navigator.serviceWorker.register("./sw.js").catch(()=>{});
-</script><script src="./account.js?v=10"></script><script src="./gate-entry.js?v=5"></script><script id="leaveRegionsData" type="application/json">
+</script>
+<script>
+// This guard must run even if account.js cannot be fetched or parsed by a WebView.
+(function () {
+  var button = document.getElementById('loginButton');
+  var note = document.getElementById('loginStatus');
+  var panel = document.getElementById('loginPanel');
+  var timer = setTimeout(failed, 9000);
+  function failed() {
+    if (window.leaveLoginBooted || panel.hidden) return;
+    note.textContent = '登录组件未加载，请刷新重试，或在系统浏览器中打开。〔L01〕';
+    button.type = 'button';
+    button.textContent = '刷新重试';
+    button.onclick = function () { location.reload(); };
+    button.disabled = false;
+  }
+  window.addEventListener('error', function (e) {
+    if (e.target && e.target.id === 'loginComponent') failed();
+  }, true);
+  window.leaveLoginReady = function () {
+    window.leaveLoginBooted = true;
+    clearTimeout(timer);
+  };
+}());
+</script>
+<script id="loginComponent" src="./account.js?v=11"></script><script src="./gate-entry.js?v=5"></script><script id="leaveRegionsData" type="application/json">
 [
 ["北京市",[["北京市",["东城区","西城区","朝阳区","丰台区","石景山区","海淀区","门头沟区","房山区","通州区","顺义区","昌平区","大兴区","怀柔区","平谷区","密云区","延庆区"]]]],
 ["天津市",[["天津市",["和平区","河东区","河西区","南开区","河北区","红桥区","东丽区","西青区","津南区","北辰区","武清区","宝坻区","滨海新区","宁河区","静海区","蓟州区"]]]],
