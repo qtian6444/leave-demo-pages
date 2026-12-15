@@ -13,7 +13,7 @@ function status(s){$("result").textContent=s}
 async function request(path,data,token){
  const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),15000);
  try{
-  const r=await fetch(config.url+path,{method:data===undefined?"GET":"POST",cache:"no-store",credentials:"omit",referrerPolicy:"no-referrer",signal:controller.signal,headers:{apikey:config.key,"Content-Type":"application/json",...(token?{Authorization:"Bearer "+token}:{})},body:JSON.stringify(data)});
+  const r=await fetch(config.url+path,{method:data===undefined?"GET":"POST",cache:"no-store",redirect:"error",credentials:"omit",referrerPolicy:"no-referrer",signal:controller.signal,headers:{apikey:config.key,"Content-Type":"application/json",...(token?{Authorization:"Bearer "+token}:{})},body:JSON.stringify(data)});
   const result=await r.json().catch(()=>null);if(!r.ok)throw Object.assign(Error(),{status:r.status,code:result?.error});
   if(path.startsWith("/functions/")&&data&&["check","create","profile","toggle","delete"].includes(data.action)&&result?.ok!==true)throw Object.assign(Error(),{code:"unconfirmed"});
   if(path.startsWith("/auth/v1/token")&&(!result?.access_token||!result?.refresh_token))throw Error("invalid session");
@@ -35,7 +35,7 @@ async function ask(data,query=""){
  }
 }
 function explain(e,where=status){where(errors[e.code]||errors.unavailable);if(e.status===401||e.code==="admin_only")signOut(false)}
-function signOut(revoke=true){const token=session?.access_token;session=null;sessionVersion++;refreshTask=null;try{sessionStorage.removeItem(storeKey)}catch{};listVersion++;$("rows").replaceChildren();$("searchQ").value="";$("adminPanel").hidden=true;$("signInPanel").hidden=false;if($("editSheet").open)$("editSheet").close();if(token&&revoke)return request("/auth/v1/logout?scope=local",{},token).catch(()=>{});}
+function signOut(revoke=true){const token=session?.access_token;session=null;sessionVersion++;refreshTask=null;try{sessionStorage.removeItem(storeKey)}catch{};listVersion++;$("rows").replaceChildren();$("searchQ").value="";$("adminPanel").hidden=true;$("signInPanel").hidden=false;if($("editSheet").open)$("editSheet").close();$("sheetBody").replaceChildren();$("adminPassword").value="";if(token&&revoke)return request("/auth/v1/logout?scope=local",{},token).catch(()=>{});}
 $("logout").onclick=async()=>{await signOut();location.replace("./")};
 $("signIn").onsubmit=async e=>{e.preventDefault();if(!config||$("signInButton").disabled)return;$("signInButton").disabled=true;status("正在登录…");try{
  session=await request("/auth/v1/token?grant_type=password",{email:$("adminEmail").value.trim(),password:$("adminPassword").value});
@@ -61,6 +61,9 @@ $("previous").onclick=()=>{offset=Math.max(0,offset-30);list()};
 $("next").onclick=()=>{if(offset+30<total){offset+=30;list()}};
 function sheet(title,...body){if(saving)return;$("sheetHeading").textContent=title;$("sheetBody").replaceChildren(...body);if(!$("editSheet").open)$("editSheet").showModal()}
 $("closeSheet").onclick=()=>{if(!saving)$("editSheet").close()};
+$("editSheet").addEventListener("close",()=>{
+  if(!$("editSheet").open)$("sheetBody").replaceChildren();
+});
 $("editSheet").addEventListener("cancel",e=>{if(saving)e.preventDefault()});
 function avatar(src){const i=el("img",undefined,"avatar-thumb");i.src=src;i.alt="";return i}
 function pick(group,caption,selected){
@@ -118,12 +121,13 @@ function toggle(a){const target=a.state!=="on",msg=el("p","","note"),b=btn(targe
 $("create").onclick=()=>editor();
 async function startAdmin(){
  const b=$("signInButton"),ctrl=new AbortController(),timer=setTimeout(()=>ctrl.abort(),10000);b.disabled=true;b.type="submit";b.onclick=null;b.textContent="进入账号管理";status("");
- try{const r=await fetch("./leave-config.json",{cache:"no-store",signal:ctrl.signal}),c=await r.json(),u=new URL(c.url);if(u.origin!=="https://evhrsngzmtcvutiicwzj.supabase.co"||!/^sb_publishable_[A-Za-z0-9_-]+$/.test(c.publishableKey))throw Error();config={url:u.origin,key:c.publishableKey};$("signInButton").disabled=false;
+ try{const r=await fetch("./leave-config.json",{cache:"no-store",redirect:"error",signal:ctrl.signal});if(!r.ok)throw Error("config unavailable");const c=await r.json(),u=new URL(c.url);if(u.origin!=="https://evhrsngzmtcvutiicwzj.supabase.co"||!/^sb_publishable_[A-Za-z0-9_-]+$/.test(c.publishableKey))throw Error();config={url:u.origin,key:c.publishableKey};
  if(embedded&&!canHandOff()){
-   b.type="button";b.textContent="打开独立管理页";b.onclick=()=>window.parent.postMessage({type:"leave-admin-ready"},location.origin);
+   b.disabled=false;b.type="button";b.textContent="打开独立管理页";b.onclick=()=>window.parent.postMessage({type:"leave-admin-ready"},location.origin);
    status("请在独立管理页登录，本页不会保存账号。");return;
  }
  if(!embedded){const saved=storedAdmin();if(saved){try{session=JSON.parse(saved);await ask({action:"check"});$("signInPanel").hidden=true;$("adminPanel").hidden=false;await list()}catch(e){signOut(false);status("请重新登录管理员账号。")}}}
+  b.disabled=false;
  }catch{config=null;b.disabled=false;b.textContent="重新连接";b.type="button";b.onclick=startAdmin;status("暂时无法连接管理员登录服务，请检查网络后重试。")}finally{clearTimeout(timer)}
 }
 void startAdmin();

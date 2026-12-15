@@ -120,7 +120,7 @@ class RequestFailure extends Error{constructor(status,code){super("服务请求�
 async function request(path,{method="GET",body,token,allowed,headers={}}={}){
   const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),15000);
   try{
-    const res=await fetch(config.url+path,{method,cache:"no-store",credentials:"omit",referrerPolicy:"no-referrer",signal:controller.signal,headers:{apikey:config.publishableKey,...(token?{Authorization:"Bearer "+token}:{}),...(body?{"Content-Type":"application/json"}:{}),...headers},...(body?{body:JSON.stringify(body)}:{})});
+    const res=await fetch(config.url+path,{method,cache:"no-store",redirect:"error",credentials:"omit",referrerPolicy:"no-referrer",signal:controller.signal,headers:{apikey:config.publishableKey,...(token?{Authorization:"Bearer "+token}:{}),...(body?{"Content-Type":"application/json"}:{}),...headers},...(body?{body:JSON.stringify(body)}:{})});
     if(!res.ok){let code="";try{code=(await res.json()).code||""}catch{}throw new RequestFailure(res.status,code)}
     if(allowed==="empty")return;return await res.json();
   }finally{clearTimeout(timer)}
@@ -207,6 +207,15 @@ function askPendingRetry(){
     try{d.showModal()}catch{d.setAttribute("open","");d.style.cssText="position:fixed;bottom:0;top:auto;z-index:99999";}cancel.focus();
   });
 }
+// Keep the pending envelope retryable when IndexedDB stops completing transactions.
+function watchLocalWrite(tx,done,fail){
+  const timer=setTimeout(()=>{
+    try{tx.abort()}catch{ /* the browser may already be committing */ }
+    fail(Object.assign(Error("Local write timed out"),{code:"LOCAL_STORE"}));
+  },10000);
+  tx.oncomplete=()=>{clearTimeout(timer);done()};
+  tx.onabort=tx.onerror=()=>{clearTimeout(timer);fail(tx.error||Error("本机存储操作未完成"))};
+}
 // The record database is shared by tabs. Reserve an id before sending; never clear a newer envelope.
 function pendingTransaction(envelope,mode,rows=[]){
   return new Promise((resolve,reject)=>{
@@ -218,7 +227,7 @@ function pendingTransaction(envelope,mode,rows=[]){
       if(matched){for(const row of rows)store.put(row);store.put({key:"pending"})}
       else {for(const row of rows)if(row.key.startsWith("record-")&&row.requestId===envelope.requestId)store.put(row)}
     };
-    tx.oncomplete=()=>resolve(matched);tx.onabort=tx.onerror=()=>reject(tx.error||Error("草稿存储操作未完成"));
+    watchLocalWrite(tx,()=>resolve(matched),reject);
   });
 }
 async function accountSubmit(){
@@ -252,6 +261,7 @@ async function accountSubmit(){
       try{if(pending?.requestId){const rows=await api("/rest/v1/leave_records?select=id,user_id,request_id,created_at,snapshot&user_id=eq."+uid+"&request_id=eq."+pending.requestId);if(rows.length===1&&rows[0].request_id===pending.requestId){await pendingTransaction(pending,"finish",[asRecord(rows[0],pending.files)])}else if(rows.length===0)await pendingTransaction(pending,"finish");}}catch{ /* unknown outcome: retain original envelope for explicit retry */ }
       await checkState();toast(binding?.enabled===false?DISABLED:"账号无权创建记录，草稿已保留。")}
     else if(!confirmed && e?.status===400){try{if(pending?.requestId)await pendingTransaction(pending,"finish")}catch{toast("服务器未接受此次资料；本机状态尚未更新，请保留本页重试。〔S10〕");return}toast("服务器未接受此次资料，请检查并修改草稿。")}
+    else if(!attempted&&e?.code==="LOCAL_STORE")toast("本机存储响应超时，尚未发送。请稍后重试。〔"+stage+"〕");
     else if(!attempted&&e?.code==="NO_SECURE_RANDOM")toast("当前浏览器无法安全生成提交编号，请更新微信后重试。");
     else if(!attempted&&/^(QuotaExceededError|UnknownError|AbortError|InvalidStateError|DataCloneError|NotReadableError)$/.test(e?.name))toast("本机未能暂存表单或附件，尚未发送；请保留本页后重试。〔"+stage+"〕");
     else toast((confirmed?"服务器已保存，本机保存失败；请保留本页并重试。":attempted?"暂未确认提交结果，原提交和图片已保留，再次提交将核对同一笔。":"尚未发送，请保留本页后重试。")+"〔"+stage+"〕");
@@ -321,9 +331,9 @@ async function startLogin(){
   if(typeof AbortController!=="function"||typeof fetch!=="function")throw Error("unsupported browser");
   const ctl=new AbortController(),timeout=setTimeout(()=>ctl.abort(),10000);
   try{
-    const res=await fetch("./leave-config.json",{cache:"no-store",signal:ctl.signal});
+    const res=await fetch("./leave-config.json",{cache:"no-store",redirect:"error",signal:ctl.signal});
     if(!res.ok)throw Error("config unavailable");const c=await res.json(),u=new URL(c.url);
-    if(!/^https:\/\/[a-z0-9-]+\.supabase\.co\/?$/.test(c.url)||!/^sb_publishable_[A-Za-z0-9_-]+$/.test(c.publishableKey))throw Error();
+    if(u.origin!=="https://evhrsngzmtcvutiicwzj.supabase.co"||!/^https:\/\/[a-z0-9-]+\.supabase\.co\/?$/.test(c.url)||!/^sb_publishable_[A-Za-z0-9_-]+$/.test(c.publishableKey))throw Error();
     config={url:u.origin,publishableKey:c.publishableKey};
   }catch{
     config=null;button.type="button";button.textContent="重新连接";button.onclick=bootLogin;button.disabled=false;
